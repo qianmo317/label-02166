@@ -2,15 +2,6 @@
   <div class="pdf-viewer">
     <header class="toolbar">
       <div class="toolbar__left">
-        <label class="toolbar__file-label" title="上传 PDF 文件">
-          <svg class="toolbar__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-            <polyline points="17 8 12 3 7 8"/>
-            <line x1="12" y1="3" x2="12" y2="15"/>
-          </svg>
-          <span>上传</span>
-          <input type="file" accept=".pdf" class="toolbar__file-input" @change="onFileChange" />
-        </label>
         <button
           v-for="s in sampleFiles" :key="s.name"
           class="toolbar__sample-btn"
@@ -46,15 +37,16 @@
 
     <main class="pdf-container" ref="containerRef" @scroll="onScroll">
       <div class="pdf-empty" v-if="!pdfDoc && !loading">
-        <div class="pdf-empty__card">
+        <label class="pdf-empty__card pdf-empty__card--clickable">
           <svg class="pdf-empty__icon" viewBox="0 0 64 64" fill="none">
             <rect x="12" y="4" width="40" height="56" rx="4" stroke="#d9d9d9" stroke-width="2"/>
             <path d="M28 4V20H12" stroke="#d9d9d9" stroke-width="2"/>
             <text x="32" y="44" text-anchor="middle" fill="#bfbfbf" font-size="12" font-family="Arial">PDF</text>
           </svg>
-          <p class="pdf-empty__text">选择一个 PDF 文件开始预览</p>
-          <p class="pdf-empty__sub">点击上方示例按钮，或选择/拖拽本地 PDF 文件</p>
-        </div>
+          <p class="pdf-empty__text">点击上传 PDF 文件</p>
+          <p class="pdf-empty__sub">点击上方示例按钮，或拖拽本地 PDF 文件到此处</p>
+          <input type="file" accept=".pdf" class="pdf-empty__input" @change="onFileChange" />
+        </label>
       </div>
       <div class="pdf-loading" v-if="loading">
         <div class="pdf-loading__spinner"/>
@@ -389,14 +381,6 @@ onUnmounted(() => {
   &__left, &__center, &__right { display: flex; align-items: center; gap: 8px; }
   &__left { flex: 1; flex-wrap: wrap; }
   &__right { flex-shrink: 0; }
-  &__file-label {
-    display: flex; align-items: center; gap: 6px; padding: 6px 14px;
-    background: var(--primary-color); color: #fff; border-radius: var(--radius-sm);
-    cursor: pointer; font-size: var(--font-size-sm); transition: background 0.2s; white-space: nowrap;
-    &:hover { background: var(--primary-hover); }
-  }
-  &__file-input { display: none; }
-  &__icon { width: 14px; height: 14px; flex-shrink: 0; }
   &__sample-btn {
     padding: 4px 12px; border: 1px solid var(--border-color); border-radius: var(--radius-sm);
     background: var(--card-bg); color: var(--text-secondary); cursor: pointer;
@@ -438,7 +422,11 @@ onUnmounted(() => {
     display: flex; flex-direction: column; align-items: center; gap: 16px;
     padding: 48px 64px; background: var(--card-bg); border-radius: var(--radius-lg);
     box-shadow: var(--shadow-md); border: 2px dashed var(--border-color); text-align: center;
+    &--clickable { cursor: pointer; transition: all 0.2s;
+      &:hover { border-color: var(--primary-color); box-shadow: var(--shadow-lg); }
+    }
   }
+  &__input { display: none; }
   &__icon { width: 64px; height: 64px; opacity: 0.6; }
   &__text { font-size: var(--font-size-lg); color: var(--text-primary); }
   &__sub { font-size: var(--font-size-sm); color: var(--text-tertiary); }
