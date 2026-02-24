@@ -79,10 +79,11 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, nextTick, watch } from 'vue'
+import { ref, reactive, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import {
   loadPdfDocument, renderPageToCanvas, buildTextLayer,
-  buildAnnotationLayer, preloadPdfjs,
+  buildAnnotationLayer, preloadPdfjs, getPageBaseDimensions,
+  type PdfjsDocument, type PdfjsPage, type PdfjsViewport,
 } from '@/utils/pdf-engine'
 
 const sampleFiles = [
@@ -91,7 +92,8 @@ const sampleFiles = [
   { name: 'document.pdf', label: '示例三：图文混排' },
 ]
 
-const pdfDoc = ref<any>(null)
+/* ---- 响应式状态 ---- */
+const pdfDoc = ref<PdfjsDocument | null>(null)
 const totalPages = ref(0)
 const scale = ref(1.5)
 const loading = ref(false)
@@ -102,11 +104,24 @@ const toastMsg = ref('')
 const toastType = ref<'success' | 'error' | 'info'>('info')
 
 const containerRef = ref<HTMLElement | null>(null)
+
+/**
+ * 每页的基础尺寸（scale=1 时的宽高），用于精确计算不同尺寸页面的布局。
+ * 使用 reactive(Map) 确保 set/delete 操作触发视图更新。
+ */
+const pageBaseDims = reactive(new Map<number, { baseWidth: number; baseHeight: number }>())
+
+/**
+ * 每页在当前 scale 下的实际像素尺寸（响应式）。
+ * getPageStyle() 依赖此 Map 驱动 template 中 .pdf-page 的宽高。
+ */
+const pageDimensions = reactive(new Map<number, { width: number; height: number }>())
+
+/* ---- 非响应式内部状态（不驱动 template，无需 reactive） ---- */
 const canvasRefs = new Map<number, HTMLCanvasElement>()
 const textLayerRefs = new Map<number, HTMLDivElement>()
 const annotationLayerRefs = new Map<number, HTMLDivElement>()
 const pageWrapperRefs = new Map<number, HTMLElement>()
-const pageDimensions = new Map<number, { width: number; height: number }>()
 const renderedPages = new Set<string>()
 const renderedPageOrder: number[] = []
 const MAX_RENDERED = 15
@@ -114,42 +129,64 @@ let toastTimer: ReturnType<typeof setTimeout> | null = null
 let renderVersion = 0
 let scrollRafId: number | null = null
 
+/* ---- Ref 绑定 ---- */
 function setCanvasRef(el: HTMLCanvasElement | null, n: number) { if (el) canvasRefs.set(n, el) }
 function setTextLayerRef(el: HTMLDivElement | null, n: number) { if (el) textLayerRefs.set(n, el) }
 function setAnnotationLayerRef(el: HTMLDivElement | null, n: number) { if (el) annotationLayerRefs.set(n, el) }
 function setPageRef(el: HTMLElement | null, n: number) { if (el) pageWrapperRefs.set(n, el) }
 
+/* ---- Toast ---- */
 function showToast(msg: string, type: 'success' | 'error' | 'info' = 'info') {
   toastMsg.value = msg; toastType.value = type
   if (toastTimer) clearTimeout(toastTimer)
   toastTimer = setTimeout(() => { toastMsg.value = '' }, 3000)
 }
 
+/* ---- 缩放 ---- */
 function zoomIn() { if (scale.value < 5) scale.value = Math.min(5, +(scale.value + 0.25).toFixed(2)) }
 function zoomOut() { if (scale.value > 0.25) scale.value = Math.max(0.25, +(scale.value - 0.25).toFixed(2)) }
 function fitWidth() {
   if (!containerRef.value || !pdfDoc.value) return
-  const w = containerRef.value.clientWidth - 64
-  const dim = pageDimensions.get(1)
-  if (!dim) return
-  scale.value = +(w / (dim.width / scale.value)).toFixed(2)
+  const containerWidth = containerRef.value.clientWidth - 64
+  // 使用第一页的基础宽度（scale=1）计算适合宽度的缩放比
+  const base = pageBaseDims.get(1)
+  if (!base) return
+  scale.value = +(containerWidth / base.baseWidth).toFixed(2)
 }
 
+/* ---- 页面尺寸 ---- */
 function getPageStyle(n: number) {
   const d = pageDimensions.get(n)
   return d ? { width: `${d.width}px`, height: `${d.height}px` } : {}
 }
 
-async function precomputePageDimensions() {
-  const doc = pdfDoc.value
-  if (!doc) return
-  const page1 = await doc.getPage(1)
-  const vp = page1.getViewport({ scale: scale.value })
-  for (let i = 1; i <= totalPages.value; i++) {
-    pageDimensions.set(i, { width: vp.width, height: vp.height })
+/** 根据 pageBaseDims 和当前 scale 重新计算所有页面的像素尺寸 */
+function recomputeScaledDimensions() {
+  const s = scale.value
+  for (const [n, base] of pageBaseDims) {
+    pageDimensions.set(n, {
+      width: base.baseWidth * s,
+      height: base.baseHeight * s,
+    })
   }
 }
 
+/**
+ * 预计算所有页面的基础尺寸（scale=1）。
+ * 逐页获取 viewport，正确处理混合页面大小（纵向/横向/不同尺寸）。
+ */
+async function precomputePageDimensions() {
+  const doc = pdfDoc.value
+  if (!doc) return
+  const baseDims = await getPageBaseDimensions(doc)
+  pageBaseDims.clear()
+  for (const [n, dim] of baseDims) {
+    pageBaseDims.set(n, dim)
+  }
+  recomputeScaledDimensions()
+}
+
+/* ---- 页面回收（LRU） ---- */
 function recyclePage(n: number) {
   const key = `${n}-${scale.value}`
   if (!renderedPages.has(key)) return
@@ -173,6 +210,7 @@ function evictExcess(visible: number[]) {
   }
 }
 
+/* ---- 渲染队列 ---- */
 let renderQueue: number[] = []
 let isRendering = false
 
@@ -182,7 +220,7 @@ async function renderPage(n: number, ver: number) {
   const doc = pdfDoc.value
   if (!doc) return
 
-  const page = await doc.getPage(n)
+  const page: PdfjsPage = await doc.getPage(n)
   if (ver !== renderVersion) return
 
   const canvas = canvasRefs.get(n)
@@ -193,11 +231,13 @@ async function renderPage(n: number, ver: number) {
   const { viewport } = await renderPageToCanvas(page, canvas, scale.value)
   if (ver !== renderVersion) return
 
+  // 渲染后用实际 viewport 修正尺寸（响应式更新 template）
   pageDimensions.set(n, { width: viewport.width, height: viewport.height })
+
   await buildTextLayer(page, textDiv, viewport)
   if (ver !== renderVersion) return
 
-  if (annoDiv) await buildAnnotationLayer(page, annoDiv, viewport, doc)
+  if (annoDiv) await buildAnnotationLayer(page, annoDiv, viewport)
 
   renderedPages.add(key)
   const idx = renderedPageOrder.indexOf(n)
@@ -217,6 +257,7 @@ async function processQueue() {
   isRendering = false
 }
 
+/* ---- 可见页面检测 ---- */
 function getVisiblePages(): number[] {
   const c = containerRef.value
   if (!c) return []
@@ -268,23 +309,23 @@ function onScroll() {
   })
 }
 
-watch(scale, async (nv, ov) => {
+/* ---- 缩放 watcher ---- */
+watch(scale, async () => {
   if (!pdfDoc.value) return
   renderVersion++; renderQueue = []
   renderedPages.clear(); renderedPageOrder.length = 0
-  const ratio = nv / ov
-  for (const [n, d] of pageDimensions) {
-    pageDimensions.set(n, { width: d.width * ratio, height: d.height * ratio })
-  }
+  // 基于 pageBaseDims 精确重算，而非 ratio 近似
+  recomputeScaledDimensions()
   await nextTick()
   scheduleRender()
 })
 
+/* ---- 加载 PDF ---- */
 async function loadPdf(url: string) {
   loading.value = true; errorMsg.value = ''
   renderVersion++; renderQueue = []
   renderedPages.clear(); renderedPageOrder.length = 0
-  pageDimensions.clear()
+  pageDimensions.clear(); pageBaseDims.clear()
   canvasRefs.clear(); textLayerRefs.clear()
   annotationLayerRefs.clear(); pageWrapperRefs.clear()
 
@@ -298,9 +339,10 @@ async function loadPdf(url: string) {
     showToast(`加载成功，共 ${doc.numPages} 页`, 'success')
     await nextTick()
     setTimeout(scheduleRender, 50)
-  } catch (e: any) {
+  } catch (e: unknown) {
     loading.value = false
-    errorMsg.value = `PDF 加载失败: ${e.message || e}`
+    const msg = e instanceof Error ? e.message : String(e)
+    errorMsg.value = `PDF 加载失败: ${msg}`
     showToast('加载失败', 'error')
     console.error('PDF 加载失败:', e)
   }
@@ -331,7 +373,6 @@ function onDrop(e: DragEvent) {
 onMounted(() => {
   document.addEventListener('dragover', onDragOver)
   document.addEventListener('drop', onDrop)
-  // 预加载 PDF.js 引擎（不加载 PDF）
   preloadPdfjs().catch(() => {})
 })
 

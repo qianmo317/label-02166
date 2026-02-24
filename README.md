@@ -78,7 +78,7 @@ node scripts/generate-test-pdfs.mjs
 针对大文件（200+ 页）的优化策略：
 
 - **LRU 页面回收**：最多同时保留 15 个已渲染页面的 Canvas 和 TextLayer DOM，超出时回收最久未访问的离屏页面
-- **分批尺寸预计算**：只精确计算前 10 页尺寸，其余用第一页估算，避免加载时阻塞
+- **逐页尺寸预计算**：加载时并发获取每页的真实 viewport 尺寸（每批 10 页），正确支持混合页面大小（纵向/横向/不同尺寸），避免布局错乱
 - **渲染版本控制**：缩放切换时自动取消过期渲染任务，避免竞争
 - **rAF 滚动节流**：使用 requestAnimationFrame 替代 setTimeout，滚动更流畅
 - **CSS GPU 加速**：`will-change`、`contain` 属性优化布局和合成
