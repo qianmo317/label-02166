@@ -152,6 +152,22 @@ export async function renderPageToCanvas(
   return { page, pageNumber: page.pageNumber, viewport }
 }
 
+/** 渲染缩略图到 Canvas（使用较小的固定宽度） */
+export async function renderThumbnail(
+  page: PdfjsPage, canvas: HTMLCanvasElement, targetWidth: number = 120,
+): Promise<{ width: number; height: number }> {
+  const viewport = page.getViewport({ scale: 1 })
+  const scale = targetWidth / viewport.width
+  const scaledViewport = page.getViewport({ scale })
+  const ctx = canvas.getContext('2d')!
+  canvas.width = Math.floor(scaledViewport.width)
+  canvas.height = Math.floor(scaledViewport.height)
+  canvas.style.width = `${scaledViewport.width}px`
+  canvas.style.height = `${scaledViewport.height}px`
+  await page.render({ canvasContext: ctx, viewport: scaledViewport }).promise
+  return { width: scaledViewport.width, height: scaledViewport.height }
+}
+
 /**
  * 构建 Text Layer — 核心：精确文字定位
  * 2.x API: pdfjsLib.renderTextLayer({ textContent, container, viewport, enhanceTextSelection })
