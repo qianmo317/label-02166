@@ -231,3 +231,23 @@ export async function getPageBaseDimensions(
   }
   return result
 }
+
+/**
+ * 渲染页面缩略图
+ * @param page PDF页面对象
+ * @param canvas 目标canvas元素
+ * @param targetWidth 缩略图目标宽度
+ */
+export async function renderThumbnail(
+  page: PdfjsPage, canvas: HTMLCanvasElement, targetWidth: number,
+): Promise<void> {
+  const viewport = page.getViewport({ scale: 1 })
+  const scale = targetWidth / viewport.width
+  const scaledViewport = page.getViewport({ scale })
+  const ctx = canvas.getContext('2d')!
+  canvas.width = Math.floor(scaledViewport.width)
+  canvas.height = Math.floor(scaledViewport.height)
+  canvas.style.width = `${scaledViewport.width}px`
+  canvas.style.height = `${scaledViewport.height}px`
+  await page.render({ canvasContext: ctx, viewport: scaledViewport }).promise
+}
