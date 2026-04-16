@@ -2,6 +2,11 @@
   <div class="pdf-viewer">
     <header class="toolbar">
       <div class="toolbar__left">
+        <button class="toolbar__btn" @click="sidebarOpen = !sidebarOpen" title="缩略图">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18">
+            <rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/>
+          </svg>
+        </button>
         <button
           v-for="s in sampleFiles" :key="s.name"
           class="toolbar__sample-btn"
@@ -35,7 +40,26 @@
       </div>
     </header>
 
-    <main class="pdf-container" ref="containerRef" @scroll="onScroll">
+    <div class="pdf-body" :class="{ 'pdf-body--sidebar-open': sidebarOpen }">
+      <aside class="sidebar" v-show="sidebarOpen && pdfDoc">
+        <div class="sidebar__header">缩略图</div>
+        <div class="sidebar__content" ref="sidebarContentRef">
+          <div
+            v-for="pageNum in totalPages"
+            :key="pageNum"
+            class="thumbnail-item"
+            :class="{ 'thumbnail-item--active': currentVisiblePage === pageNum }"
+            @click="jumpToPage(pageNum)"
+          >
+            <div class="thumbnail-item__canvas-wrapper">
+              <canvas :ref="(el) => setThumbnailCanvasRef(el as HTMLCanvasElement, pageNum)"/>
+            </div>
+            <div class="thumbnail-item__label">{{ pageNum }}</div>
+          </div>
+        </div>
+      </aside>
+
+      <main class="pdf-container" ref="containerRef" @scroll="onScroll">
       <div class="pdf-empty" v-if="!pdfDoc && !loading">
         <label class="pdf-empty__card pdf-empty__card--clickable">
           <svg class="pdf-empty__icon" viewBox="0 0 64 64" fill="none">
@@ -71,7 +95,8 @@
           <div class="pdf-page__number">{{ pageNum }}</div>
         </div>
       </div>
-    </main>
+      </main>
+    </div>
     <Transition name="toast">
       <div class="toast" v-if="toastMsg" :class="`toast--${toastType}`">{{ toastMsg }}</div>
     </Transition>
@@ -83,6 +108,7 @@ import { ref, reactive, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import {
   loadPdfDocument, renderPageToCanvas, buildTextLayer,
   buildAnnotationLayer, preloadPdfjs, getPageBaseDimensions,
+  renderThumbnail,
   type PdfjsDocument, type PdfjsPage, type PdfjsViewport,
 } from '@/utils/pdf-engine'
 
@@ -104,6 +130,8 @@ const toastMsg = ref('')
 const toastType = ref<'success' | 'error' | 'info'>('info')
 
 const containerRef = ref<HTMLElement | null>(null)
+const sidebarContentRef = ref<HTMLElement | null>(null)
+const sidebarOpen = ref(true)
 
 /**
  * 每页的基础尺寸（scale=1 时的宽高），用于精确计算不同尺寸页面的布局。
@@ -117,23 +145,37 @@ const pageBaseDims = reactive(new Map<number, { baseWidth: number; baseHeight: n
  */
 const pageDimensions = reactive(new Map<number, { width: number; height: number }>())
 
-/* ---- 非响应式内部状态（不驱动 template，无需 reactive） ---- */
+/* ---- 非响应式内部状态（不驱动 template，无需 reactive）---- */
 const canvasRefs = new Map<number, HTMLCanvasElement>()
 const textLayerRefs = new Map<number, HTMLDivElement>()
 const annotationLayerRefs = new Map<number, HTMLDivElement>()
 const pageWrapperRefs = new Map<number, HTMLElement>()
+const thumbnailCanvasRefs = new Map<number, HTMLCanvasElement>()
 const renderedPages = new Set<string>()
+const renderedThumbnails = new Set<number>()
 const renderedPageOrder: number[] = []
 const MAX_RENDERED = 15
+const THUMBNAIL_WIDTH = 120
 let toastTimer: ReturnType<typeof setTimeout> | null = null
 let renderVersion = 0
 let scrollRafId: number | null = null
+let thumbnailRenderQueue: number[] = []
+let isRenderingThumbnails = false
 
 /* ---- Ref 绑定 ---- */
 function setCanvasRef(el: HTMLCanvasElement | null, n: number) { if (el) canvasRefs.set(n, el) }
 function setTextLayerRef(el: HTMLDivElement | null, n: number) { if (el) textLayerRefs.set(n, el) }
 function setAnnotationLayerRef(el: HTMLDivElement | null, n: number) { if (el) annotationLayerRefs.set(n, el) }
 function setPageRef(el: HTMLElement | null, n: number) { if (el) pageWrapperRefs.set(n, el) }
+function setThumbnailCanvasRef(el: HTMLCanvasElement | null, n: number) {
+  if (el) {
+    thumbnailCanvasRefs.set(n, el)
+    if (!renderedThumbnails.has(n)) {
+      thumbnailRenderQueue.push(n)
+      processThumbnailQueue()
+    }
+  }
+}
 
 /* ---- Toast ---- */
 function showToast(msg: string, type: 'success' | 'error' | 'info' = 'info') {
@@ -309,6 +351,43 @@ function onScroll() {
   })
 }
 
+/* ---- 缩略图渲染 ---- */
+async function renderThumbnailPage(n: number) {
+  if (renderedThumbnails.has(n)) return
+  const doc = pdfDoc.value
+  if (!doc) return
+  const canvas = thumbnailCanvasRefs.get(n)
+  if (!canvas) return
+  try {
+    const page = await doc.getPage(n)
+    await renderThumbnail(page, canvas, THUMBNAIL_WIDTH)
+    renderedThumbnails.add(n)
+  } catch (e) {
+    console.error(`渲染缩略图第${n}页失败:`, e)
+  }
+}
+
+async function processThumbnailQueue() {
+  if (isRenderingThumbnails) return
+  isRenderingThumbnails = true
+  while (thumbnailRenderQueue.length > 0) {
+    const n = thumbnailRenderQueue.shift()!
+    await renderThumbnailPage(n)
+  }
+  isRenderingThumbnails = false
+}
+
+/* ---- 页面跳转 ---- */
+function jumpToPage(pageNum: number) {
+  const pageEl = pageWrapperRefs.get(pageNum)
+  if (pageEl && containerRef.value) {
+    containerRef.value.scrollTo({
+      top: pageEl.offsetTop - 24,
+      behavior: 'smooth'
+    })
+  }
+}
+
 /* ---- 缩放 watcher ---- */
 watch(scale, async () => {
   if (!pdfDoc.value) return
@@ -325,9 +404,11 @@ async function loadPdf(url: string) {
   loading.value = true; errorMsg.value = ''
   renderVersion++; renderQueue = []
   renderedPages.clear(); renderedPageOrder.length = 0
+  renderedThumbnails.clear(); thumbnailRenderQueue = []
   pageDimensions.clear(); pageBaseDims.clear()
   canvasRefs.clear(); textLayerRefs.clear()
   annotationLayerRefs.clear(); pageWrapperRefs.clear()
+  thumbnailCanvasRefs.clear()
 
   try {
     const doc = await loadPdfDocument(url)
@@ -413,6 +494,74 @@ onUnmounted(() => {
 
 <style lang="scss" scoped>
 .pdf-viewer { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+
+.pdf-body {
+  display: flex;
+  flex: 1;
+  overflow: hidden;
+  &--sidebar-open {
+    .sidebar { display: flex; }
+  }
+}
+
+.sidebar {
+  display: none;
+  flex-direction: column;
+  width: 180px;
+  background: var(--card-bg);
+  border-right: 1px solid var(--border-color);
+  flex-shrink: 0;
+  &__header {
+    padding: 12px 16px;
+    font-size: var(--font-size-sm);
+    font-weight: 600;
+    color: var(--text-primary);
+    border-bottom: 1px solid var(--border-color);
+  }
+  &__content {
+    flex: 1;
+    overflow-y: auto;
+    padding: 12px 8px;
+  }
+}
+
+.thumbnail-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px;
+  margin-bottom: 8px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: all 0.2s;
+  &:hover {
+    background: var(--bg-color);
+  }
+  &--active {
+    background: #e6f4ff;
+    outline: 2px solid var(--primary-color);
+  }
+  &__canvas-wrapper {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    width: 100%;
+    overflow: hidden;
+    border-radius: 2px;
+    box-shadow: var(--shadow-sm);
+    background: #fff;
+    canvas {
+      display: block;
+      max-width: 100%;
+    }
+  }
+  &__label {
+    font-size: 11px;
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+}
 
 .toolbar {
   display: flex; align-items: center; justify-content: space-between;
